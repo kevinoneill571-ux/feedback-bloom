@@ -11,7 +11,7 @@ input ─► strings (56 tuned waveguides, A1–E6) ─► amp (drive, ADAA tanh
 ## Layout
 - `Source/FeedbackLoop.h`: the whole DSP in plain C++17 (no JUCE). It runs sample by sample in fixed 64-sample chunks, so it behaves the same at any host block size. The clipper uses first-order antiderivative anti-aliasing. Block oversampling isn't used because its latency would sit inside the loop and change which harmonics bloom. The overtone compressor and the limiter sit after the point where the speaker feeds the room, so they shape what you hear without changing how the loop blooms. The limiter looks ahead 1.5 ms (72 samples at 48 kHz), and the plugin reports that latency to the host.
 - `Source/PluginProcessor.*`: parameters, six presets (host programs), state. Stereo or mono in, summed to one loop, the same signal on every output.
-- `Source/PluginEditor.*`: the UI. The strings display (orange = being fed back), a big DAMP button (hold it), Hold, a preset menu and 14 knobs.
+- `Source/PluginEditor.*`: the UI. The strings display (orange = being fed back), a big DAMP button (hold it), Hold, a preset menu, Comp and Limiter GR meters, and 19 knobs.
 - `Tests/RenderTest.cpp`: offline render test, UI snapshot and VST3 load check.
 - `prototype/index.html`: the browser prototype, with a test sound bank (tones, synthesized Rhodes, guitar pluck) and live input. Serve it with `python3 -m http.server` in `prototype/` and open http://localhost:8000.
 
