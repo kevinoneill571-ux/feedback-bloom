@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback Bloom — prototype</title>
+<style>
+  :root{
+    --bg:#121212; --panel:#1c1c1c; --panel2:#242424; --line:#333;
+    --text:#e8e4dc; --dim:#9a958c; --accent:#ff8a3d; --accent2:#ffd27a; --cool:#6fc3df;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+  header{display:flex;align-items:baseline;gap:16px;padding:16px 22px;border-bottom:1px solid var(--line)}
+  header h1{margin:0;font-size:20px;letter-spacing:.02em}
+  header h1 span{color:var(--accent)}
+  header p{margin:0;color:var(--dim);font-size:13px}
+  main{display:grid;grid-template-columns:320px 1fr;gap:16px;padding:16px 22px}
+  @media (max-width:900px){main{grid-template-columns:1fr}}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  h2{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);font-weight:600}
+  .bank{display:flex;flex-direction:column;gap:4px}
+  .snd{display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:center;padding:7px 8px;border-radius:7px;cursor:pointer;border:1px solid transparent}
+  .snd:hover{background:var(--panel2)}
+  .snd.sel{border-color:var(--accent);background:#2a2018}
+  .snd .nm{font-size:13px}
+  .snd .meta{font-size:11px;color:var(--dim)}
+  button{background:var(--panel2);color:var(--text);border:1px solid #444;border-radius:7px;padding:6px 10px;font:inherit;font-size:13px;cursor:pointer}
+  button:hover{border-color:#666}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#1a1006;font-weight:600}
+  button.on{background:var(--cool);border-color:var(--cool);color:#06161c}
+  .icon{padding:3px 8px;font-size:12px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  label.chk{display:flex;gap:6px;align-items:center;color:var(--dim);font-size:13px}
+  #damp{width:100%;margin-top:12px;padding:14px;font-size:15px;font-weight:600;letter-spacing:.04em}
+  #damp.held{background:#c0392b;border-color:#c0392b}
+  .controls{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  .group{background:var(--panel2);border-radius:8px;padding:10px 12px}
+  .group h3{margin:0 0 6px;font-size:12px;color:var(--accent2);font-weight:600;letter-spacing:.06em}
+  .ctl{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin:6px 0}
+  .ctl .lb{font-size:13px}
+  .ctl .val{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
+  .ctl input{grid-column:1/3;width:100%;accent-color:var(--accent)}
+  .ctl .hint{grid-column:1/3;font-size:11px;color:#77736b}
+  .presets{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  canvas{width:100%;display:block;background:#0c0c0c;border-radius:8px}
+  .readout{display:flex;gap:18px;flex-wrap:wrap;margin:8px 2px 0;font-size:13px;color:var(--dim)}
+  .readout b{color:var(--text);font-weight:600}
+  .right{display:flex;flex-direction:column;gap:16px}
+  .note{font-size:12px;color:var(--dim);margin-top:10px}
+  .warn{color:#e9a26b}
+</style>
+</head>
+<body>
+<header>
+  <h1>Feedback <span>Bloom</span></h1>
+  <p>Prototype: an amp → room → strings feedback loop. Play a sound from the bank and turn up Feedback.</p>
+</header>
+
+<main>
+  <div class="left">
+    <section>
+      <h2>Sound bank (test only)</h2>
+      <div class="bank" id="bank"></div>
+      <div class="row">
+        <button class="primary" id="play">▶ Play</button>
+        <button id="stop">■ Stop</button>
+        <label class="chk"><input type="checkbox" id="loop"> Loop</label>
+      </div>
+      <div class="row">
+        <button id="loadBtn">Load audio file…</button>
+        <input type="file" id="file" accept="audio/*" hidden>
+        <button id="live">🎙 Live input</button>
+      </div>
+      <div class="note">Live input sends your audio interface or mic through the loop. <span class="warn">Use headphones</span>, or your speakers will add a second, real feedback loop.</div>
+      <button id="damp">DAMP (hold, or hold Space)</button>
+      <div class="note">Damp is the hand on the strings: it chokes the loop.</div>
+    </section>
+  </div>
+
+  <div class="right">
+    <section>
+      <h2>Strings (which ones are being fed back)</h2>
+      <canvas id="strings" data-h="150" style="height:150px"></canvas>
+      <div class="readout">
+        <div>Loudest string: <b id="loud">—</b></div>
+        <div>Dominant pitch out: <b id="pitch">—</b></div>
+        <div>Output: <b id="lvl">—</b></div>
+      </div>
+    </section>
+    <section>
+      <h2>Spectrum</h2>
+      <canvas id="spec" data-h="170" style="height:170px"></canvas>
+    </section>
+    <section>
+      <h2>Controls</h2>
+      <div class="presets" id="presets"></div>
+      <div class="controls" id="controls"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+/* ======================================================================
+   DSP: the feedback loop, one sample at a time, inside an AudioWorklet.
+   input ─► strings (tuned waveguides) ─► amp (drive, clip, tone, cab) ─► out
+                 ▲                                              │
+                 └── room: delay (distance + angle + sway), air, tilt ◄─┘
+   ====================================================================== */
+const WORKLET_SRC = String.raw`
+class FeedbackLoopProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    const fs = sampleRate; this.fs = fs;
+    this.p = { feedback:1.4, distance:1.0, angle:0.5, sway:0.2, harmonic:0.25, focus:2, release:3, hold:false,
+               sustain:5, sympathy:0.2, drive:8, tone:0.55, squeal:0, mix:1, out:0.5, damp:false };
+    // ---- strings: one tuned waveguide per semitone, A1 .. E6 ----
+    this.lo = 33; this.hi = 88;
+    const N = this.N = this.hi - this.lo + 1;
+    this.M = 4096; this.mask = 4095;
+    this.buf = new Float32Array(N * this.M); this.w = 0;
+    this.lpc = 0.62;
+    this.freq = new Float32Array(N); this.D = new Float32Array(N); this.lp = new Float32Array(N);
+    this.g = new Float32Array(N); this.gd = new Float32Array(N); this.inj = new Float32Array(N);
+    this.b0 = new Float32Array(N); this.a1 = new Float32Array(N); this.a2 = new Float32Array(N);
+    this.x1 = new Float32Array(N); this.x2 = new Float32Array(N); this.y1 = new Float32Array(N); this.y2 = new Float32Array(N);
+    this.act = new Float32Array(N); this.gate = new Float32Array(N); this.gateS = new Float32Array(N); this.en = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const f = 440 * Math.pow(2, (this.lo + i - 69) / 12);
+      this.freq[i] = f;
+      this.D[i] = fs / f - (1 - this.lpc) / this.lpc;     // compensate loss-filter delay
+      const w0 = 2 * Math.PI * f / fs, Q = 25, al = Math.sin(w0) / (2 * Q), a0 = 1 + al;
+      this.b0[i] = al / a0; this.a1[i] = -2 * Math.cos(w0) / a0; this.a2[i] = (1 - al) / a0;
+    }
+    // ---- room (acoustic path) ----
+    this.A = 16384; this.amask = 16383; this.abuf = new Float32Array(this.A); this.aw = 0;
+    this.delayS = 0.003 * fs; this.swayPh = 0; this.airS = 0; this.hpS = 0;
+    // ---- amp ----
+    this.dcx = 0; this.dcy = 0; this.toneS = 0; this.sq = 0;
+    this.cab = [this.biquad('hp', 90, 0.7), this.biquad('lp', 5200, 0.8)];
+    this.sqf = this.biquad('bp', 3300, 14);
+    this.frame = 0;
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d.type === 'params') { Object.assign(this.p, d.params); this.update(); }
+      if (d.type === 'reset') { this.buf.fill(0); this.abuf.fill(0); this.act.fill(0); this.gateS.fill(0); this.lp.fill(0); this.sq = 0; }
+    };
+    this.update();
+  }
+  biquad(type, f, Q) {
+    const w0 = 2 * Math.PI * f / this.fs, c = Math.cos(w0), al = Math.sin(w0) / (2 * Q), a0 = 1 + al;
+    let b0, b1, b2;
+    if (type === 'lp') { b0 = (1 - c) / 2; b1 = 1 - c; b2 = (1 - c) / 2; }
+    else if (type === 'hp') { b0 = (1 + c) / 2; b1 = -(1 + c); b2 = (1 + c) / 2; }
+    else { b0 = al; b1 = 0; b2 = -al; }
+    return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: -2 * c / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+  }
+  bq(s, x) {
+    const y = s.b0 * x + s.b1 * s.x1 + s.b2 * s.x2 - s.a1 * s.y1 - s.a2 * s.y2;
+    s.x2 = s.x1; s.x1 = x; s.y2 = s.y1; s.y1 = y; return y;
+  }
+  update() {
+    const p = this.p, fs = this.fs, c = this.lpc;
+    for (let i = 0; i < this.N; i++) {
+      const f = this.freq[i];
+      const t60 = p.sustain * Math.pow(220 / f, 0.3);
+      this.g[i] = Math.pow(10, -3 / (t60 * f));
+      this.gd[i] = Math.pow(10, -3 / (0.06 * f));
+      const w = 2 * Math.PI * f / fs;
+      const H = c / Math.sqrt(1 - 2 * (1 - c) * Math.cos(w) + (1 - c) * (1 - c));
+      this.inj[i] = Math.max(1e-5, 1 - this.g[i] * H);     // ≈ unity gain at resonance
+    }
+    const d = p.distance;
+    this.baseDelay = (d / 343 + p.angle * 0.005) * fs;
+    this.airGain = Math.min(1.5, 0.75 / Math.pow(d, 0.7));
+    this.airA = 1 - Math.exp(-2 * Math.PI * (14000 / (1 + d * 0.6)) / fs);
+    this.hpA = 1 - Math.exp(-2 * Math.PI * 350 / fs);
+    this.fbg = p.feedback * this.airGain * 2.3 / p.drive;
+    this.atk = 1 - Math.exp(-1 / (0.01 * fs));
+    this.rel = p.hold ? 0 : 1 - Math.exp(-1 / (p.release * fs));
+    this.toneA = 1 - Math.exp(-2 * Math.PI * (600 * Math.pow(2, p.tone * 4.5)) / fs);
+    this.sqAmt = p.squeal * p.squeal * 0.5;
+    this.swayInc = 2 * Math.PI * 0.21 / fs;
+    this.swayDepth = p.sway * 0.0015 * fs;
+    this.bias = 0.2; this.tb = Math.tanh(this.bias);
+  }
+  process(inputs, outputs) {
+    const inp = inputs[0], out = outputs[0], n = out[0].length, p = this.p, N = this.N, M = this.M, mask = this.mask;
+    // per-block: which strings get fed back (driven by what the input is playing)
+    let mx = 0;
+    for (let i = 0; i < N; i++) if (this.act[i] > mx) mx = this.act[i];
+    for (let i = 0; i < N; i++) {
+      let gt = 0;
+      if (!p.damp && mx > 1e-5) {
+        const a = this.act[i];
+        gt = Math.pow(a / mx, p.focus) * Math.min(1, a / 0.003);
+      }
+      this.gateS[i] += 0.08 * (gt - this.gateS[i]);
+    }
+    const buf = this.buf, D = this.D, lpA = this.lp, lpc = this.lpc, inj = this.inj, gate = this.gateS, act = this.act, en = this.en;
+    const gArr = p.damp ? this.gd : this.g;
+    const b0 = this.b0, a1 = this.a1, a2 = this.a2, x1 = this.x1, x2 = this.x2, y1 = this.y1, y2 = this.y2;
+    const atk = this.atk, rel = this.rel, sym = p.sympathy, harm = p.harmonic, drive = p.drive;
+    let sumSq = 0;
+    for (let s = 0; s < n; s++) {
+      let x = 0;
+      if (inp && inp.length) { for (let ch = 0; ch < inp.length; ch++) x += inp[ch][s]; x /= inp.length; }
+      // --- room: read what the speaker played a moment ago ---
+      this.swayPh += this.swayInc; if (this.swayPh > 6.283185307) this.swayPh -= 6.283185307;
+      const target = this.baseDelay + this.swayDepth * (1 + Math.sin(this.swayPh));
+      this.delayS += 0.0008 * (target - this.delayS);
+      let rp = this.aw - Math.max(1, this.delayS); if (rp < 0) rp += this.A;
+      const k0 = rp | 0, fr = rp - k0, k1 = (k0 + 1) & this.amask;
+      const a = this.abuf[k0] + (this.abuf[k1] - this.abuf[k0]) * fr;
+      this.airS += this.airA * (a - this.airS);
+      this.hpS += this.hpA * (this.airS - this.hpS);
+      const fb = (this.airS * (1 - harm) + (this.airS - this.hpS) * harm * 2.2) * this.fbg;
+      // --- strings ---
+      const w = this.w; let sum = 0;
+      for (let i = 0; i < N; i++) {
+        const y = b0[i] * (x - x2[i]) - a1[i] * y1[i] - a2[i] * y2[i];
+        x2[i] = x1[i]; x1[i] = x; y2[i] = y1[i]; y1[i] = y;
+        const ay = y < 0 ? -y : y;
+        act[i] += (ay > act[i] ? atk : rel) * (ay - act[i]);
+        const base = i * M;
+        let r = w - D[i]; if (r < 0) r += M;
+        const i0 = r | 0, f2 = r - i0, i1 = (i0 + 1) & mask;
+        const v = buf[base + i0] + (buf[base + i1] - buf[base + i0]) * f2;
+        lpA[i] += lpc * (v - lpA[i]);
+        buf[base + w] = lpA[i] * gArr[i] + inj[i] * (x * sym + fb * gate[i]);
+        sum += v;
+        const av = v < 0 ? -v : v; en[i] += 0.0005 * (av - en[i]);
+      }
+      this.w = (w + 1) & mask;
+      // --- amp ---
+      const pre = (x + sum * 0.8 + this.sq) * drive + this.bias;
+      const am = Math.tanh(pre) - this.tb;
+      const dc = am - this.dcx + 0.995 * this.dcy; this.dcx = am; this.dcy = dc;
+      this.toneS += this.toneA * (dc - this.toneS);
+      const amp = this.bq(this.cab[1], this.bq(this.cab[0], this.toneS));
+      this.sq = this.bq(this.sqf, amp) * this.sqAmt;
+      // --- speaker into the room ---
+      this.abuf[this.aw] = amp; this.aw = (this.aw + 1) & this.amask;
+      let o = (amp * 0.9 * p.mix + x * (1 - p.mix)) * p.out * 2;
+      o = Math.tanh(o);
+      out[0][s] = o; if (out[1]) out[1][s] = o;
+      sumSq += o * o;
+    }
+    this.frame += n;
+    if (this.frame >= 2048) {
+      this.frame = 0;
+      this.port.postMessage({ type: 'meter', rms: Math.sqrt(sumSq / n), en: this.en.slice(0), gate: this.gateS.slice(0) });
+    }
+    return true;
+  }
+}
+registerProcessor('feedback-loop', FeedbackLoopProcessor);
+`;
+
+/* ======================================================================
+   Sound bank: generated here, so nothing needs downloading.
+   ====================================================================== */
+const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+const NOTE = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteName = (m) => NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+
+// Rhodes-style electric piano: FM tine (bark that fades fast), bell partial,
+// two-stage decay, and the pickup's asymmetric nonlinearity.
+function rhodesAdd(d, sr, t0, midi, vel, len) {
+  const f = mtof(midi), n0 = Math.round(t0 * sr), nl = Math.round((len + 0.4) * sr);
+  const w = 2 * Math.PI * f / sr, bellF = f * 7.02, wb = 2 * Math.PI * bellF / sr, bellOn = bellF < sr * 0.42;
+  const tau2 = 3.6 * Math.pow(220 / f, 0.45);
+  for (let k = 0; k < nl && n0 + k < d.length; k++) {
+    const t = k / sr;
+    let env = (1 - Math.exp(-t / 0.0015)) * (0.55 * Math.exp(-t / 0.35) + 0.45 * Math.exp(-t / tau2));
+    if (t > len) env *= Math.exp(-(t - len) / 0.05);
+    const I = vel * (1.8 * Math.exp(-t / 0.05) + 0.4 * Math.exp(-t / 0.9));
+    let s = Math.sin(w * k + I * Math.sin(w * k));
+    if (bellOn) s += 0.18 * vel * Math.exp(-t / 0.12) * Math.sin(wb * k);
+    s = s + 0.22 * vel * s * s;
+    d[n0 + k] += 0.35 * vel * env * s;
+  }
+}
+function finish(d, peak = 0.7) {
+  let x1 = 0, y1 = 0, mx = 0;                          // DC block + normalise
+  for (let i = 0; i < d.length; i++) { const y = d[i] - x1 + 0.999 * y1; x1 = d[i]; y1 = y; d[i] = y; mx = Math.max(mx, Math.abs(y)); }
+  if (mx > 0) for (let i = 0; i < d.length; i++) d[i] *= peak / mx;
+  return d;
+}
+function makeBank(sr) {
+  const T = (s) => new Float32Array(Math.round(s * sr));
+  const bank = [];
+  { const d = T(6); for (let i = 0; i < d.length; i++) { const t = i / sr; const e = Math.min(1, t / 0.01) * Math.min(1, (6 - t) / 0.05); d[i] = 0.5 * e * Math.sin(2 * Math.PI * 220 * t); }
+    bank.push({ name: 'Test tone · A3 220 Hz, steady', meta: 'Sine, 6 s', data: d }); }
+  { const d = T(6); for (let i = 0; i < d.length; i++) { const t = i / sr; d[i] = 0.6 * Math.min(1, t / 0.003) * Math.exp(-t / 0.8) * Math.sin(2 * Math.PI * 220 * t); }
+    bank.push({ name: 'Test tone · A3 220 Hz, decaying', meta: 'Sine pluck: hear the bloom take over', data: d }); }
+  { const d = T(6); rhodesAdd(d, sr, 0.02, 57, 0.85, 4.5); bank.push({ name: 'Rhodes · A3 single note', meta: 'Synthesized, 6 s', data: finish(d) }); }
+  { const d = T(6); rhodesAdd(d, sr, 0.02, 40, 0.9, 4.5); bank.push({ name: 'Rhodes · E2 low note', meta: 'Synthesized, 6 s', data: finish(d) }); }
+  { const d = T(7); [48, 52, 55, 59, 62].forEach((m, j) => rhodesAdd(d, sr, 0.02 + j * 0.018, m, 0.7, 5));
+    bank.push({ name: 'Rhodes · Cmaj9 chord', meta: 'Synthesized, 7 s', data: finish(d) }); }
+  { const d = T(12);
+    const chords = [[0, [41, 57, 60, 64]], [2, [40, 55, 59, 62]], [4, [38, 53, 57, 60, 64]], [6, [36, 55, 59, 64]]];
+    chords.forEach(([t, ns], ci) => ns.forEach((m, j) => rhodesAdd(d, sr, t + j * 0.012, m, 0.6, ci === 3 ? 4.5 : 1.9)));
+    [[1.0, 72, 0.5], [1.5, 69, 0.5], [3.0, 71, 0.5], [3.5, 67, 0.5], [5.0, 69, 0.5], [5.5, 65, 0.5], [6.5, 67, 4]]
+      .forEach(([t, m, l]) => rhodesAdd(d, sr, t, m, 0.8, l));
+    bank.push({ name: 'Rhodes · ballad phrase', meta: 'Fmaj7 Em7 Dm9 Cmaj7 + melody, 12 s', data: finish(d) }); }
+  { const d = T(5), f = mtof(52), L = Math.round(sr / f), line = new Float32Array(L);
+    for (let i = 0; i < L; i++) line[i] = Math.random() * 2 - 1;
+    let idx = 0, prev = 0;
+    for (let i = 0; i < d.length; i++) { const v = line[idx]; const nv = 0.5 * (v + prev) * 0.998; prev = v; line[idx] = nv; d[i] = v; idx = (idx + 1) % L; }
+    bank.push({ name: 'Guitar pluck · E3 (reference)', meta: 'Karplus-Strong string, 5 s', data: finish(d) }); }
+  return bank;
+}
+function wavBlob(data, sr) {
+  const n = data.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); ws(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, data[i])) * 32767, true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/* ======================================================================
+   Controls and presets
+   ====================================================================== */
+const PARAMS = [
+  ['Player', [
+    ['distance', 'Distance to amp', 0.1, 4, 0.01, 1.0, (v) => v.toFixed(2) + ' m', 'Closer = more feedback, shorter delay'],
+    ['angle', 'Angle', 0, 1, 0.001, 0.5, (v) => (v * 5).toFixed(2) + ' ms', 'Shifts loop phase: picks which harmonic blooms'],
+    ['sway', 'Sway', 0, 1, 0.01, 0.2, (v) => Math.round(v * 100) + '%', 'Slow body movement: makes harmonics jump'],
+  ]],
+  ['Loop', [
+    ['feedback', 'Feedback', 0, 3, 0.01, 1.4, (v) => v.toFixed(2) + '×', 'Loop gain. Whether a note blooms also depends on Angle'],
+    ['harmonic', 'Harmonic pull', 0, 1, 0.01, 0.25, (v) => Math.round(v * 100) + '%', 'Favour upper harmonics (octave, 12th)'],
+    ['focus', 'Focus', 0.5, 6, 0.01, 2, (v) => v.toFixed(1), 'Low = every string rings in, high = only the played notes'],
+    ['release', 'Release', 0.2, 10, 0.01, 4, (v) => v.toFixed(1) + ' s', 'How long a note keeps feeding after it fades'],
+  ]],
+  ['Strings', [
+    ['sustain', 'Sustain', 0.5, 15, 0.01, 5, (v) => v.toFixed(1) + ' s', 'String ring time: longer = slower, smoother bloom'],
+    ['sympathy', 'Sympathetic ring', 0, 1, 0.01, 0.2, (v) => Math.round(v * 100) + '%', 'How much the input itself sets the strings ringing'],
+  ]],
+  ['Amp', [
+    ['drive', 'Drive', 1, 40, 0.1, 8, (v) => v.toFixed(1) + '×', 'Grit and compression'],
+    ['tone', 'Tone', 0, 1, 0.01, 0.55, (v) => Math.round(600 * Math.pow(2, v * 4.5)) + ' Hz', ''],
+    ['squeal', 'Pickup squeal', 0, 1, 0.01, 0, (v) => Math.round(v * 100) + '%', 'The ugly microphonic whistle'],
+  ]],
+  ['Output', [
+    ['mix', 'Mix', 0, 1, 0.01, 1, (v) => Math.round(v * 100) + '% amp', ''],
+    ['out', 'Volume', 0, 1, 0.01, 0.5, (v) => Math.round(v * 100) + '%', ''],
+  ]],
+];
+const PRESETS = {
+  'Gentle bloom': { distance: 1.2, angle: 0.55, sway: 0.15, feedback: 1.4, harmonic: 0.15, focus: 2.5, release: 3, sustain: 6, sympathy: 0.15, drive: 6, tone: 0.5, squeal: 0, mix: 1 },
+  'Octave jumper': { distance: 1.0, angle: 0.0, sway: 0.4, feedback: 2.4, harmonic: 0.6, focus: 2, release: 5, sustain: 8, sympathy: 0.2, drive: 12, tone: 0.65, squeal: 0, mix: 1 },
+  'Wall of sound': { distance: 0.4, angle: 0.1, sway: 0.3, feedback: 2.2, harmonic: 0.4, focus: 0.8, release: 8, sustain: 10, sympathy: 0.5, drive: 25, tone: 0.6, squeal: 0, mix: 1 },
+  'Squealer': { distance: 0.3, angle: 0, sway: 0.2, feedback: 1.0, harmonic: 0.3, focus: 2, release: 2, sustain: 4, sympathy: 0.2, drive: 20, tone: 0.75, squeal: 0.5, mix: 1 },
+  'No feedback': { feedback: 0, drive: 3, squeal: 0, sympathy: 0.1, mix: 1 },
+};
+const params = { hold: false, damp: false };
+PARAMS.forEach(([, list]) => list.forEach((c) => (params[c[0]] = c[5])));
+
+/* ======================================================================
+   Audio graph
+   ====================================================================== */
+let ctx, node, analyser, bank = [], sel = 0, src = null, liveSrc = null, liveStream = null;
+async function ensureAudio() {
+  if (ctx) { if (ctx.state !== 'running') await ctx.resume(); return; }
+  ctx = new AudioContext({ latencyHint: 'interactive' });
+  const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+  await ctx.audioWorklet.addModule(url);
+  node = new AudioWorkletNode(ctx, 'feedback-loop', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+  analyser = ctx.createAnalyser(); analyser.fftSize = 8192; analyser.smoothingTimeConstant = 0.6;
+  node.connect(analyser); analyser.connect(ctx.destination);
+  node.port.onmessage = (e) => { if (e.data.type === 'meter') meter = e.data; };
+  sendParams();
+  const fresh = makeBank(ctx.sampleRate);
+  bank = fresh.concat(bank.filter((b) => b.user));
+  renderBank();
+  requestAnimationFrame(draw);
+}
+function sendParams() { if (node) node.port.postMessage({ type: 'params', params }); }
+function stopSource() { if (src) { try { src.stop(); } catch (e) {} src.disconnect(); src = null; } }
+async function play() {
+  await ensureAudio();
+  stopSource();
+  const b = bank[sel]; if (!b) return;
+  const ab = b.buffer || ctx.createBuffer(1, b.data.length, ctx.sampleRate);
+  if (!b.buffer) { ab.copyToChannel(b.data, 0); b.buffer = ab; }
+  src = ctx.createBufferSource(); src.buffer = ab; src.loop = document.getElementById('loop').checked;
+  src.connect(node); src.start();
+}
+
+/* ======================================================================
+   UI
+   ====================================================================== */
+function renderBank() {
+  const el = document.getElementById('bank'); el.innerHTML = '';
+  bank.forEach((b, i) => {
+    const row = document.createElement('div'); row.className = 'snd' + (i === sel ? ' sel' : '');
+    row.innerHTML = '<div><div class="nm"></div><div class="meta"></div></div>';
+    row.querySelector('.nm').textContent = b.name; row.querySelector('.meta').textContent = b.meta;
+    const pb = document.createElement('button'); pb.className = 'icon'; pb.textContent = '▶'; pb.title = 'Play through the loop';
+    pb.onclick = (e) => { e.stopPropagation(); sel = i; renderBank(); play(); };
+    const db = document.createElement('button'); db.className = 'icon'; db.textContent = '⤓'; db.title = 'Save as WAV';
+    db.onclick = (e) => {
+      e.stopPropagation();
+      const sr = ctx ? ctx.sampleRate : 48000;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(wavBlob(b.data, sr));
+      a.download = b.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') + '.wav'; a.click();
+    };
+    if (b.user) db.style.visibility = 'hidden';
+    row.append(pb, db);
+    row.onclick = () => { sel = i; renderBank(); };
+    el.appendChild(row);
+  });
+}
+function renderControls() {
+  const el = document.getElementById('controls'); el.innerHTML = '';
+  PARAMS.forEach(([group, list]) => {
+    const g = document.createElement('div'); g.className = 'group';
+    g.innerHTML = '<h3></h3>'; g.querySelector('h3').textContent = group;
+    list.forEach(([key, label, min, max, step, , fmt, hint]) => {
+      const c = document.createElement('div'); c.className = 'ctl';
+      c.innerHTML = '<div class="lb"></div><div class="val"></div><input type="range"><div class="hint"></div>';
+      c.querySelector('.lb').textContent = label; c.querySelector('.hint').textContent = hint;
+      const inp = c.querySelector('input'); Object.assign(inp, { min, max, step, value: params[key], id: 'p_' + key });
+      const val = c.querySelector('.val'); val.textContent = fmt(params[key]);
+      inp.oninput = () => { params[key] = parseFloat(inp.value); val.textContent = fmt(params[key]); sendParams(); };
+      g.appendChild(c);
+    });
+    if (group === 'Loop') {
+      const r = document.createElement('label'); r.className = 'chk';
+      r.innerHTML = '<input type="checkbox" id="hold"> Hold: keep feeding forever';
+      r.querySelector('input').onchange = (e) => { params.hold = e.target.checked; sendParams(); };
+      g.appendChild(r);
+    }
+    el.appendChild(g);
+  });
+  const pr = document.getElementById('presets'); pr.innerHTML = '';
+  Object.entries(PRESETS).forEach(([name, vals]) => {
+    const b = document.createElement('button'); b.textContent = name;
+    b.onclick = () => { Object.assign(params, vals); renderControls(); sendParams(); };
+    pr.appendChild(b);
+  });
+}
+function setDamp(on) {
+  params.damp = on; document.getElementById('damp').classList.toggle('held', on); sendParams();
+}
+
+document.getElementById('play').onclick = play;
+document.getElementById('stop').onclick = () => { stopSource(); if (node) node.port.postMessage({ type: 'reset' }); };
+document.getElementById('loop').onchange = (e) => { if (src) src.loop = e.target.checked; };
+document.getElementById('loadBtn').onclick = () => document.getElementById('file').click();
+document.getElementById('file').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  await ensureAudio();
+  const ab = await ctx.decodeAudioData(await f.arrayBuffer());
+  const mono = new Float32Array(ab.length);
+  for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < d.length; i++) mono[i] += d[i] / ab.numberOfChannels; }
+  bank.push({ name: f.name, meta: 'Your file, ' + ab.duration.toFixed(1) + ' s', data: mono, user: true });
+  sel = bank.length - 1; renderBank();
+};
+document.getElementById('live').onclick = async (e) => {
+  await ensureAudio();
+  const btn = e.currentTarget;
+  if (liveSrc) { liveSrc.disconnect(); liveStream.getTracks().forEach((t) => t.stop()); liveSrc = null; btn.classList.remove('on'); return; }
+  try {
+    liveStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    liveSrc = ctx.createMediaStreamSource(liveStream); liveSrc.connect(node); btn.classList.add('on');
+  } catch (err) { alert('Could not open audio input: ' + err.message + '\n\nTip: serve this page from localhost (see README) so the browser allows input.'); }
+};
+const dampBtn = document.getElementById('damp');
+dampBtn.addEventListener('pointerdown', () => setDamp(true));
+['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => dampBtn.addEventListener(ev, () => params.damp && setDamp(false)));
+window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && e.target.tagName !== 'INPUT') { e.preventDefault(); setDamp(true); } });
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') { e.preventDefault(); setDamp(false); } });
+
+/* ======================================================================
+   Visualizers
+   ====================================================================== */
+let meter = null, specData = null;
+const LO = 33;
+function fit(cv) {
+  const dpr = window.devicePixelRatio || 1, w = Math.round(cv.clientWidth * dpr), h = Math.round(+cv.dataset.h * dpr);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  return dpr;
+}
+function draw() {
+  // strings
+  const sc = document.getElementById('strings'); const dpr = fit(sc); const g = sc.getContext('2d');
+  g.clearRect(0, 0, sc.width, sc.height);
+  if (meter) {
+    const N = meter.en.length, bw = sc.width / N, H = sc.height - 18 * dpr;
+    let best = 0;
+    for (let i = 0; i < N; i++) if (meter.en[i] > meter.en[best]) best = i;
+    for (let i = 0; i < N; i++) {
+      const e = Math.min(1, Math.sqrt(meter.en[i] * 6)), gt = meter.gate[i];
+      const h = Math.max(1, e * H);
+      g.fillStyle = gt > 0.05 ? `rgba(255,${Math.round(210 - gt * 90)},${Math.round(122 - gt * 80)},${0.35 + 0.65 * Math.min(1, e * 2)})` : 'rgba(111,195,223,0.5)';
+      g.fillRect(i * bw + 1, H - h, bw - 2, h);
+      if ((LO + i) % 12 === 0) { g.fillStyle = '#777'; g.font = `${10 * dpr}px sans-serif`; g.fillText(noteName(LO + i), i * bw + 1, sc.height - 4 * dpr); }
+    }
+    document.getElementById('loud').textContent = meter.en[best] > 0.002 ? noteName(LO + best) + ' · ' + mtof(LO + best).toFixed(1) + ' Hz' : '—';
+    const db = 20 * Math.log10(meter.rms + 1e-9);
+    document.getElementById('lvl').textContent = db < -70 ? 'silent' : db.toFixed(1) + ' dBFS';
+  }
+  // spectrum (log frequency)
+  const cv = document.getElementById('spec'); fit(cv); const s = cv.getContext('2d');
+  s.clearRect(0, 0, cv.width, cv.height);
+  if (analyser) {
+    if (!specData) specData = new Float32Array(analyser.frequencyBinCount);
+    analyser.getFloatFrequencyData(specData);
+    const sr = ctx.sampleRate, nb = specData.length, fmin = 40, fmax = 12000;
+    const xOf = (f) => (Math.log(f / fmin) / Math.log(fmax / fmin)) * cv.width;
+    s.strokeStyle = '#2a2a2a'; s.fillStyle = '#666'; s.font = `${10 * (window.devicePixelRatio || 1)}px sans-serif`;
+    [55, 110, 220, 440, 880, 1760, 3520, 7040].forEach((f) => { const x = xOf(f); s.beginPath(); s.moveTo(x, 0); s.lineTo(x, cv.height); s.stroke(); s.fillText(f + ' Hz', x + 3, 12 * (window.devicePixelRatio || 1)); });
+    s.beginPath(); let pk = -999, pkBin = 0;
+    for (let i = 1; i < nb; i++) {
+      const f = (i * sr) / (2 * nb); if (f < fmin || f > fmax) continue;
+      const v = specData[i]; if (v > pk) { pk = v; pkBin = i; }
+      const y = cv.height * (1 - (v + 100) / 90);
+      const x = xOf(f); i === 1 ? s.moveTo(x, y) : s.lineTo(x, y);
+    }
+    s.strokeStyle = '#ff8a3d'; s.lineWidth = 1.5 * (window.devicePixelRatio || 1); s.stroke();
+    if (pk > -60) {
+      const f = (pkBin * sr) / (2 * nb), m = 69 + 12 * Math.log2(f / 440), mr = Math.round(m), cents = Math.round((m - mr) * 100);
+      document.getElementById('pitch').textContent = `${noteName(mr)} ${cents >= 0 ? '+' : ''}${cents}¢ · ${f.toFixed(0)} Hz`;
+    } else document.getElementById('pitch').textContent = '—';
+  }
+  requestAnimationFrame(draw);
+}
+
+// Show the bank before audio starts (browsers need a click before sound).
+bank = makeBank(48000); renderBank(); renderControls();
+</script>
+</body>
+</html>
