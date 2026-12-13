@@ -68,6 +68,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> holdAtt;
     juce::String loudest, level;
     bool dampHeld = false;
+    float compGr = 0, limitGr = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FeedbackBloomEditor)
 };

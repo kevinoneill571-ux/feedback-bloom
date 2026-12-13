@@ -44,6 +44,12 @@ struct Params
     float mix      = 1.0f;   // 0..1
     float out      = 0.5f;   // 0..1
     bool  damp     = false;
+    // Dynamics
+    float compThreshold = -3.0f;  // dB: overtone compressor threshold (+6 = off)
+    float overtoneFocus = 0.8f;   // 0 = compress the whole sound, 1 = only the band above Split
+    float compSplit     = 600.0f; // Hz: where the overtone band starts
+    float compSpeed     = 0.4f;   // 0 = slow and smooth, 1 = fast
+    float limitCeiling  = -1.0f;  // dBFS: output peak limiter
 };
 
 class FeedbackLoop
@@ -55,6 +61,11 @@ public:
     // Read by the editor (written once per block on the audio thread).
     std::array<std::atomic<float>, numStrings> meterEnergy {}, meterGate {};
     std::atomic<float> meterRms { 0.0f };
+    std::atomic<float> meterCompGr { 0.0f }, meterLimitGr { 0.0f };   // dB of gain reduction (≥ 0)
+    std::atomic<float> meterCompDb { -100.0f };                          // overtone compressor's sidechain level
+
+    // Output limiter look-ahead (report to the host as latency).
+    int getLatencySamples() const { return L; }
 
     void prepare (double sampleRate)
     {
@@ -78,6 +89,9 @@ public:
         cabHp = Biquad::make (Biquad::HP, 90.0, 0.7, fs);
         cabLp = Biquad::make (Biquad::LP, 5200.0, 0.8, fs);
         sqBp  = Biquad::make (Biquad::BP, 3300.0, 14.0, fs);
+        splitHz = -1;                                                       // recompute the split filter for this rate
+        L = std::max (1, (int) std::lround (0.0015 * fs));                 // 1.5 ms look-ahead
+        limReq.assign ((size_t) (L + 1), 1.0f); limDelay.assign ((size_t) (L + 1), 0.0f); limBox.assign ((size_t) (L + 1), 1.0f);
         updateCoefficients (true);
         reset();
     }
@@ -93,6 +107,10 @@ public:
         cabHp.clear(); cabLp.clear(); sqBp.clear();
         delayS = baseDelay;
         fbgS = fbg; driveS = p.drive; mixS = p.mix; outS = p.out;
+        split.clear(); compEnv = 0;
+        std::fill (limReq.begin(), limReq.end(), 1.0f); std::fill (limDelay.begin(), limDelay.end(), 0.0f);
+        std::fill (limBox.begin(), limBox.end(), 1.0f);
+        limBoxSum = (double) (L + 1); limG = 1; li = 0; bi = 0;
     }
 
     void setParams (const Params& np)
@@ -107,6 +125,7 @@ public:
     void process (const float* in, float* out, int n)
     {
         double sumSq = 0;
+        blockCompGr = 0; blockLimitGr = 0; blockSide = 0;
         for (int start = 0; start < n; start += chunk)
             sumSq += processChunk (in + start, out + start, std::min (chunk, n - start));
 
@@ -117,6 +136,9 @@ public:
             meterGate[(size_t) i].store (gateS[i], std::memory_order_relaxed);
         }
         meterRms.store ((float) std::sqrt (sumSq / std::max (1, n)), std::memory_order_relaxed);
+        meterCompGr.store (blockCompGr, std::memory_order_relaxed);
+        meterLimitGr.store (blockLimitGr, std::memory_order_relaxed);
+        meterCompDb.store (20.0f * std::log10 (blockSide + 1e-9f), std::memory_order_relaxed);
     }
 
     static float noteFrequency (int stringIndex) { return 440.0f * std::pow (2.0f, (lowNote + stringIndex - 69) / 12.0f); }
@@ -190,8 +212,21 @@ private:
             // --- speaker into the room ---
             abuf[(size_t) aw] = amp; aw = (aw + 1) & amask;
 
-            float o = (amp * 0.9f * mixS + x * (1.0f - mixS)) * outS * 2.0f;
-            o = std::tanh (o);
+            // --- overtone compressor: on what you hear, after the speaker feeds the room, so the bloom itself
+            // behaves the same. Overtone Focus moves it from the whole sound onto the band above Split. ---
+            const float lo = split.process (amp), hi = amp - lo, of = p.overtoneFocus;
+            const float sc = std::abs (lo * (1.0f - of) + hi);
+            compEnv += (sc > compEnv ? cAtk : cRel) * (sc - compEnv);
+            const float over = 20.0f * std::log10 (compEnv + 1e-9f) - p.compThreshold;
+            float grDb = 0;
+            if (over > knee * 0.5f) grDb = over * slope;
+            else if (over > -knee * 0.5f) { const float k = over + knee * 0.5f; grDb = k * k / (2.0f * knee) * slope; }
+            const float cg = std::pow (10.0f, -grDb / 20.0f);
+            const float heard = lo * (1.0f - of * (1.0f - cg)) + hi * cg;
+            blockCompGr = std::max (blockCompGr, grDb); blockSide = std::max (blockSide, compEnv);
+
+            // --- output: mix, volume (50% = -6 dB), then the look-ahead peak limiter ---
+            const float o = limit ((heard * mixS + x * (1.0f - mixS)) * outS);
             out[s] = o;
             sumSq += (double) o * o;
         }
@@ -219,7 +254,26 @@ private:
         }
         float process (float x) { const float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
         void clear() { z1 = z2 = 0; }
+        void setCoefficients (const Biquad& o) { b0 = o.b0; b1 = o.b1; b2 = o.b2; a1 = o.a1; a2 = o.a2; }
     };
+
+    // Look-ahead peak limiter: never lets a sample past the ceiling. The window minimum of the gain each
+    // sample needs, box-averaged over the same window, reaches every peak in time; then a smooth release.
+    float limit (float v)
+    {
+        const int N = L + 1;
+        limReq[(size_t) li] = std::min (1.0f, limCeil / std::max (1e-9f, std::abs (v)));
+        limDelay[(size_t) li] = v;
+        float m = 1.0f;
+        for (int k = 0; k < N; ++k) m = std::min (m, limReq[(size_t) k]);
+        limBoxSum += (double) m - (double) limBox[(size_t) bi]; limBox[(size_t) bi] = m; bi = (bi + 1) % N;
+        const float b = (float) (limBoxSum / N);
+        limG = b < limG ? b : limG + limRel * (b - limG);
+        li = (li + 1) % N;
+        const float y = limDelay[(size_t) li] * limG;                   // the sample from L samples ago
+        blockLimitGr = std::max (blockLimitGr, -20.0f * std::log10 (std::max (1e-6f, limG)));
+        return std::clamp (y, -limCeil, limCeil);
+    }
 
     // log(cosh(x)), overflow-safe: the antiderivative of tanh.
     static float logCosh (float x) { const float ax = std::abs (x); return ax + std::log1p (std::exp (-2.0f * ax)) - 0.69314718f; }
@@ -257,6 +311,12 @@ private:
         rel = p.hold ? 0.0f : (float) (1.0 - std::exp (-1.0 / (p.release * fs)));
         toneA = (float) (1.0 - std::exp (-2.0 * pi * (600.0 * std::pow (2.0, p.tone * 4.5)) / fs));
         sqAmt = p.squeal * p.squeal * 0.5f;
+        const double sp = p.compSpeed;
+        cAtk = (float) (1.0 - std::exp (-1.0 / ((0.040 + (0.003 - 0.040) * sp) * fs)));
+        cRel = (float) (1.0 - std::exp (-1.0 / ((0.800 + (0.080 - 0.800) * sp) * fs)));
+        limCeil = (float) std::pow (10.0, p.limitCeiling / 20.0);
+        if (std::abs (p.compSplit - splitHz) > 0.5f) { splitHz = p.compSplit; split.setCoefficients (Biquad::make (Biquad::LP, splitHz, 0.5, fs)); }
+        limRel = (float) (1.0 - std::exp (-1.0 / (0.08 * fs)));
         swayInc = (float) (2.0 * pi * 0.21 / fs);
         swayDepth = (float) (p.sway * 0.0015 * fs);
         delaySmooth = (float) (1.0 - std::exp (-1.0 / (0.026 * fs)));
@@ -275,6 +335,14 @@ private:
     float fbg = 0, fbgS = 0, driveS = 8, mixS = 1, outS = 0.5f, atk = 0, rel = 0, toneA = 0, sqAmt = 0;
     float dcx = 0, dcy = 0, toneS = 0, sq = 0, adaaPrev = 0, adaaPrevF = 0;
     float delaySmooth = 0, paramSmooth = 0, gateSmooth = 0.04f;
+    // dynamics
+    static constexpr float knee = 6.0f, slope = 1.0f - 1.0f / 6.0f;      // 6 dB soft knee, 6:1
+    Biquad split; float splitHz = -1, compEnv = 0, cAtk = 0, cRel = 0;
+    int L = 72, li = 0, bi = 0;
+    std::vector<float> limReq, limDelay, limBox;
+    double limBoxSum = 0;
+    float limG = 1, limCeil = 0.89f, limRel = 0;
+    float blockCompGr = 0, blockLimitGr = 0, blockSide = 0;
     const float tanhBias = std::tanh (bias);
 };
 

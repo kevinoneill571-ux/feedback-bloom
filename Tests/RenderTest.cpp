@@ -107,7 +107,8 @@ namespace
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI init;
-    String snapshot, vst3, wavDir;
+    String snapshot, vst3, wavDir; bool calibrate = false;
+    for (int i = 1; i < argc; ++i) if (String (argv[i]) == "--dynamics") calibrate = true;
     for (int i = 1; i + 1 < argc; ++i)
     {
         const String a (argv[i]);
@@ -118,6 +119,43 @@ int main (int argc, char** argv)
 
     int failures = 0;
     const double secs = 12;
+
+    // Dynamics: per preset, each Bloom Ceiling: peak sidechain, bloom GR, limiter GR and output peak per 2 s.
+    if (calibrate)
+    {
+        const double sr = 48000;
+        std::vector<float> rhodes ((size_t) (sr * 6)); rhodesAdd (rhodes, sr, 0.02, 57, 0.85, 4.5); normalise (rhodes);
+        std::vector<float> chord ((size_t) (sr * 7)); { int j = 0; for (int m : { 48, 52, 55, 59, 62 }) rhodesAdd (chord, sr, 0.02 + j++ * 0.018, m, 0.7, 5); } normalise (chord);
+        FeedbackBloomProcessor proc;
+        for (int pr = 0; pr < proc.getNumPrograms(); ++pr)
+            for (float ceil : { 0.0f, -12.0f, -20.0f })
+                for (auto* snd : { &rhodes, &chord })
+                {
+                    proc.setCurrentProgram (pr);
+                    auto* c = proc.apvts.getParameter ("compThreshold"); c->setValueNotifyingHost (c->convertTo0to1 (ceil));
+                    proc.setPlayConfigDetails (2, 2, sr, 512); proc.prepareToPlay (sr, 512); proc.reset();
+                    AudioBuffer<float> buf (2, 512); MidiBuffer midi;
+                    String line; float side = -100, gr = 0, lgr = 0, pk = 0, rms = 0; int cnt = 0;
+                    for (int b = 0; b < (int) (sr * secs / 512); ++b)
+                    {
+                        for (int i = 0; i < 512; ++i) { const size_t k = (size_t) (b * 512 + i); const float v = k < snd->size() ? (*snd)[k] : 0; buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                        proc.processBlock (buf, midi);
+                        side = std::max (side, proc.loop.meterCompDb.load()); gr = std::max (gr, proc.loop.meterCompGr.load());
+                        lgr = std::max (lgr, proc.loop.meterLimitGr.load()); pk = std::max (pk, buf.getMagnitude (0, 0, 512));
+                        rms += buf.getRMSLevel (0, 0, 512) * buf.getRMSLevel (0, 0, 512); ++cnt;
+                        if ((b + 1) % (int) (sr * 2 / 512) == 0)
+                        {
+                            line << "[" << String (side, 0) << " " << String (gr, 1) << " " << String (lgr, 1) << " " << String (Decibels::gainToDecibels (pk), 1)
+                                 << " " << String (Decibels::gainToDecibels (std::sqrt (rms / cnt)), 0) << "] ";
+                            side = -100; gr = lgr = pk = rms = 0; cnt = 0;
+                        }
+                    }
+                    std::cout << String (proc.getProgramName (pr)).paddedRight (' ', 14) << (snd == &rhodes ? "A3    " : "Cmaj9 ")
+                              << "ceil " << String (ceil, 0).paddedLeft (' ', 3) << "  " << line << "\n";
+                }
+        std::cout << "[sidechain dB, bloom GR dB, limiter GR dB, out peak dBFS, out rms dB] per 2 s\n";
+        return 0;
+    }
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
         auto sine = decayingSine (sr, 6);
@@ -163,6 +201,20 @@ int main (int argc, char** argv)
         const double drop = 10 * std::log10 ((after + 1e-12) / (before + 1e-12));
         std::cout << "Damp: level 1.5 s after damping vs before: " << String (drop, 1) << " dB\n";
         if (drop > -30) ++failures;
+    }
+
+    // The limiter must hold its ceiling even when driven hard.
+    {
+        FeedbackBloomProcessor proc; proc.setCurrentProgram (3);   // Wall of Sound
+        auto set = [&] (const char* id, float v) { auto* q = proc.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        set ("output", 1.0f); set ("limitCeiling", -3.0f); set ("compThreshold", 6.0f);
+        const double sr = 48000;
+        std::vector<float> chord ((size_t) (sr * 7)); { int j = 0; for (int m : { 48, 52, 55, 59, 62 }) rhodesAdd (chord, sr, 0.02 + j++ * 0.018, m, 0.7, 5); } normalise (chord);
+        auto r = render (proc, chord, sr, 512, 8);
+        float pk = 0; for (float v : r.out) pk = std::max (pk, std::abs (v));
+        std::cout << "Limiter at -3 dB, Volume 100%: output peak " << String (Decibels::gainToDecibels (pk), 2) << " dBFS, latency "
+                  << proc.getLatencySamples() << " samples\n";
+        if (pk > Decibels::decibelsToGain (-3.0f) + 1e-5f) ++failures;
     }
 
     if (snapshot.isNotEmpty())

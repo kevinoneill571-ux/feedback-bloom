@@ -14,6 +14,8 @@ namespace
         if (id == "feedback" || id == "drive") return [] (double v) { return String (v, 2) + "x"; };
         if (id == "focus")    return [] (double v) { return String (v, 1); };
         if (id == "release" || id == "sustain") return [] (double v) { return String (v, 1) + " s"; };
+        if (id == "compThreshold" || id == "limitCeiling") return [] (double v) { return String (v, 1) + " dB"; };
+        if (id == "compSplit") return [] (double v) { return String (roundToInt (v)) + " Hz"; };
         if (id == "tone")     return [] (double v) { return String (roundToInt (600.0 * std::pow (2.0, v * 4.5))) + " Hz"; };
         return [] (double v) { return String (roundToInt (v * 100.0)) + "%"; };
     }
@@ -133,6 +135,11 @@ FeedbackBloomEditor::FeedbackBloomEditor (FeedbackBloomProcessor& p)
         { "AMP", { make ("drive", "Drive", "Grit and compression"),
                    make ("tone", "Tone", "Amp tone"),
                    make ("squeal", "Squeal", "The ugly microphonic pickup whistle") }, {} },
+        { "DYNAMICS", { make ("compThreshold", "Threshold", "Overtone compressor: lower = more taming. Watch Comp GR"),
+                        make ("overtoneFocus", "Focus", "0% = compress the whole sound, 100% = only the band above Split"),
+                        make ("compSplit", "Split", "Where the overtone band starts"),
+                        make ("compSpeed", "Speed", "Slow and smooth, or fast and grabby"),
+                        make ("limitCeiling", "Limiter", "Output peak limiter ceiling: nothing gets past it") }, {} },
         { "OUTPUT", { make ("mix", "Mix", "Dry / amp balance"),
                       make ("output", "Volume", "Output level") }, {} },
     };
@@ -153,7 +160,7 @@ FeedbackBloomEditor::FeedbackBloomEditor (FeedbackBloomProcessor& p)
     holdAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "hold", holdButton);
     addAndMakeVisible (holdButton);
 
-    setSize (900, 594);
+    setSize (1100, 594);
     startTimerHz (30);
 }
 
@@ -181,6 +188,8 @@ void FeedbackBloomEditor::timerCallback()
                 : String ("-");
     const float db = Decibels::gainToDecibels (proc.loop.meterRms.load(), -100.0f);
     level = db < -70.0f ? String ("silent") : String (db, 1) + " dBFS";
+    compGr = jmax (proc.loop.meterCompGr.load(), compGr * 0.85f);
+    limitGr = jmax (proc.loop.meterLimitGr.load(), limitGr * 0.85f);
     dampButton.setToggleState (proc.apvts.getRawParameterValue ("damp")->load() > 0.5f, dontSendNotification);
     strings.repaint();
     repaint (0, 222, getWidth(), 24);
@@ -201,6 +210,15 @@ void FeedbackBloomEditor::paint (Graphics& g)
     g.setColour (ui::text); g.drawText (loudest, 122, 222, 160, 24, Justification::left);
     g.setColour (ui::dim);  g.drawText ("Output:", 300, 222, 60, 24, Justification::left);
     g.setColour (ui::text); g.drawText (level, 356, 222, 120, 24, Justification::left);
+    auto grMeter = [&] (int x, const char* name, float db) {
+        g.setColour (ui::dim); g.drawText (name, x, 222, 70, 24, Justification::left);
+        const Rectangle<float> track ((float) x + 70.0f, 231.0f, 120.0f, 6.0f);
+        g.setColour (ui::line); g.fillRoundedRectangle (track, 3.0f);
+        g.setColour (ui::gold); g.fillRoundedRectangle (track.withWidth (track.getWidth() * jmin (1.0f, db / 20.0f)), 3.0f);
+        g.setColour (ui::text); g.drawText (String (db < 0.05f ? 0.0f : -db, 1) + " dB", x + 196, 222, 60, 24, Justification::left);
+    };
+    grMeter (500, "Comp GR", compGr);
+    grMeter (780, "Limiter GR", limitGr);
 
     for (auto& grp : groups)
     {
@@ -241,6 +259,6 @@ void FeedbackBloomEditor::resized()
             x += w + groupGap;
         }
     };
-    layoutRow ({ 0, 1 }, top1);
-    layoutRow ({ 2, 3, 4 }, top2);
+    layoutRow ({ 0, 1, 2 }, top1);
+    layoutRow ({ 3, 4, 5 }, top2);
 }
